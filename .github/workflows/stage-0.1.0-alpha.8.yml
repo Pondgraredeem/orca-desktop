@@ -7,7 +7,7 @@ concurrency: orca-stage-0.1.0-alpha.8
 jobs:
   packages:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 250
     strategy:
       fail-fast: false
       matrix:
@@ -29,11 +29,51 @@ jobs:
       BYTES: ${{ matrix.bytes }}
       DIGEST: ${{ matrix.sha256 }}
     steps:
-      - name: Fetch and verify the published file
+      - name: Prepare ranged downloads
         shell: bash
         run: |
           set -euo pipefail
-          curl --fail --silent --show-error --retry 4 --retry-delay 4 --max-time 1500 --speed-time 90 --speed-limit 32768 --proto '=https' -o "$FILE" "https://orcabridge.net/downloads/desktop/0.1.0-alpha.8/$FILE"
+          mkdir pieces
+          cat > part.sh <<'SH'
+          set -eu
+          index=$1
+          size=$((2*1024*1024))
+          first=$((index*size))
+          if ((first >= BYTES)); then exit 0; fi
+          last=$((first+size-1))
+          if ((last >= BYTES)); then last=$((BYTES-1)); fi
+          destination=$(printf 'pieces/%04d' "$index")
+          for attempt in 1 2 3 4 5 6; do
+            if curl --proto '=https' --fail --silent --show-error --connect-timeout 20 --max-time 480 --speed-time 90 --speed-limit 1024 --max-filesize "$size" -r "$first-$last" -D "$index.headers" -o "$destination" "https://orcabridge.net/downloads/desktop/0.1.0-alpha.8/stage/$FILE.part" &&
+              tr -d '\r' < "$index.headers" | grep -iqxF "Content-Range: bytes $first-$last/$BYTES" &&
+              test "$(stat -c %s "$destination")" -eq "$((last-first+1))"; then
+              exit 0
+            fi
+            sleep $((attempt*3))
+          done
+          exit 1
+          SH
+      - name: Download 0–60 MiB or EOF
+        run: seq 0 29 | xargs -n1 -P10 bash part.sh
+      - name: Download 60–120 MiB or EOF
+        run: seq 30 59 | xargs -n1 -P10 bash part.sh
+      - name: Download 120–180 MiB or EOF
+        run: seq 60 89 | xargs -n1 -P10 bash part.sh
+      - name: Download 180–240 MiB or EOF
+        run: seq 90 119 | xargs -n1 -P10 bash part.sh
+      - name: Download 240–300 MiB or EOF
+        run: seq 120 149 | xargs -n1 -P10 bash part.sh
+      - name: Download 300–360 MiB or EOF
+        run: seq 150 179 | xargs -n1 -P10 bash part.sh
+      - name: Download 360–420 MiB or EOF
+        run: seq 180 209 | xargs -n1 -P10 bash part.sh
+      - name: Download 420–480 MiB or EOF
+        run: seq 210 239 | xargs -n1 -P10 bash part.sh
+      - name: Check size and SHA-256
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat pieces/* > "$FILE"
           test "$(stat -c %s "$FILE")" = "$BYTES"
           printf '%s  %s\n' "$DIGEST" "$FILE" | sha256sum --strict -c -
       - name: Upload to the draft release
