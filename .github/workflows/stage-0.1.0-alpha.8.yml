@@ -1,0 +1,52 @@
+name: Verify and stage Orca Desktop 0.1.0-alpha.8
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: orca-stage-0.1.0-alpha.8
+jobs:
+  packages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - file: Orca-Desktop-Setup-x64.exe
+            bytes: 436507870
+            sha256: '88d065e4e7a460e58d211452ae37eaa6e5a6a2173f076b31db1a61c731f7946f'
+          - file: Orca-Desktop-linux-x64.deb
+            bytes: 470318296
+            sha256: '4ca8c9111107c998dbdefa904bac039456b9dcc266604eb0eb7d4dc4dbf19411'
+          - file: Orca-Desktop-mac-arm64.zip
+            bytes: 455220110
+            sha256: '8704230a8ac15a12abddaf9e8b60e056ff507db3b41881e3475cf866aa10a87d'
+          - file: Orca-Desktop-mac-x64.zip
+            bytes: 472587718
+            sha256: 'cb28b12d8cb33afb6dbae2e5836ceb5584af9f30148f9e5815c36544129bf7a3'
+    env:
+      FILE: ${{ matrix.file }}
+      BYTES: ${{ matrix.bytes }}
+      DIGEST: ${{ matrix.sha256 }}
+    steps:
+      - name: Fetch and verify the published file
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --retry 4 --retry-delay 4 --max-time 1500 --speed-time 90 --speed-limit 32768 --proto '=https' -o "$FILE" "https://orcabridge.net/downloads/desktop/0.1.0-alpha.8/$FILE"
+          test "$(stat -c %s "$FILE")" = "$BYTES"
+          printf '%s  %s\n' "$DIGEST" "$FILE" | sha256sum --strict -c -
+      - name: Upload to the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = Pondgraredeem/orca-desktop
+          release="repos/$GITHUB_REPOSITORY/releases/490290146"
+          gh api "$release" > release.json
+          jq -e '.draft and .tag_name == "v0.1.0-alpha.8"' release.json >/dev/null
+          if ! jq -e --arg file "$FILE" '.assets[] | select(.name==$file)' release.json >/dev/null; then
+            gh release upload v0.1.0-alpha.8 "$FILE" --repo "$GITHUB_REPOSITORY"
+          fi
+          gh api "$release" | jq -e --arg file "$FILE" --arg digest "sha256:$DIGEST" --argjson bytes "$BYTES" '.assets[] | select(.name == $file and .state == "uploaded" and .digest == $digest and .size == $bytes) | .name'
